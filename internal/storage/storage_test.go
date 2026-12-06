@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrianObonyo/streamforge/internal/aggregation"
 	"github.com/BrianObonyo/streamforge/internal/events"
+	"github.com/BrianObonyo/streamforge/internal/reliability"
 )
 
 var t0 = time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
@@ -66,6 +67,33 @@ func TestMemStoreFailNext(t *testing.T) {
 	}
 	if err := s.WriteResults(context.Background(), []aggregation.Result{res(0, events.KindIoT, "a", 1, 1)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMemStoreDeadLettersAreCopiedAndFiltered(t *testing.T) {
+	s := NewMemStore()
+	ctx := context.Background()
+	now := t0
+	for _, d := range []reliability.DeadLetter{
+		{Reason: reliability.ReasonPoison, Topic: "events", Partition: 0, Offset: 1, FailedAt: now, Key: []byte("k"), Value: []byte("x")},
+		{Reason: reliability.ReasonInvalid, Topic: "other", Partition: 1, Offset: 2, FailedAt: now.Add(time.Second), Key: []byte("k2"), Value: []byte("y")},
+	} {
+		if err := s.WriteDeadLetter(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.ListDeadLetters(ctx, reliability.DeadLetterQuery{Topic: "events", Limit: 10})
+	if err != nil || len(rows) != 1 || rows[0].Reason != reliability.ReasonPoison {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	counts, err := s.CountDeadLetters(ctx, reliability.DeadLetterQuery{})
+	if err != nil || counts[reliability.ReasonPoison] != 1 || counts[reliability.ReasonInvalid] != 1 {
+		t.Fatalf("counts=%v err=%v", counts, err)
+	}
+	rows[0].Value[0] = 'z'
+	again, _ := s.ListDeadLetters(ctx, reliability.DeadLetterQuery{})
+	if string(again[1].Value) == "z" {
+		t.Fatal("dead-letter payload was not copied")
 	}
 }
 
@@ -168,15 +196,22 @@ func TestClickHouseSchemaIncludesCheckpointTable(t *testing.T) {
 	if err := ch.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	found, foundDLQ := false, false
 	for _, statement := range statements {
 		if strings.Contains(statement, "processor_checkpoints") &&
 			strings.Contains(statement, "ReplacingMergeTree(revision)") {
 			found = true
 		}
+		if strings.Contains(statement, "dead_letters") &&
+			strings.Contains(statement, "LowCardinality(String)") {
+			foundDLQ = true
+		}
 	}
 	if !found {
 		t.Fatalf("checkpoint table DDL missing: %v", statements)
+	}
+	if !foundDLQ {
+		t.Fatalf("dead-letter table DDL missing: %v", statements)
 	}
 }
 
@@ -223,6 +258,46 @@ func TestClickHouseCheckpointReadWrite(t *testing.T) {
 		selectParams["param_topic"][0] != cp.Topic ||
 		selectParams["param_partition"][0] != "2" {
 		t.Fatalf("checkpoint keys were not parameterized: %+v", selectParams)
+	}
+}
+
+func TestClickHouseDeadLetterWireFormat(t *testing.T) {
+	var insertBody, selectSQL string
+	var params map[string][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(r.URL.Query().Get("query"), "INSERT") {
+			insertBody = string(body)
+			return
+		}
+		selectSQL = string(body)
+		params = r.URL.Query()
+		_, _ = io.WriteString(w, `{"failed_at":"2026-12-06 18:00:00.000","reason":"poison_undecodable","error":"decode","topic":"events","partition":2,"offset":17,"key":"az==" ,"value":"e30="}`+"\n")
+	}))
+	defer srv.Close()
+	ch, err := NewClickHouse(CHConfig{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := reliability.DeadLetter{
+		Reason: reliability.ReasonPoison, Error: "decode", Topic: "events",
+		Partition: 2, Offset: 17, Key: []byte("k"), Value: []byte("{}"),
+		FailedAt: t0,
+	}
+	if err := ch.WriteDeadLetter(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(insertBody, `"reason":"poison_undecodable"`) ||
+		!strings.Contains(insertBody, `"topic":"events"`) {
+		t.Fatalf("unexpected dead-letter insert: %s", insertBody)
+	}
+	rows, err := ch.ListDeadLetters(context.Background(), reliability.DeadLetterQuery{Reason: d.Reason, Topic: d.Topic, Limit: 10})
+	if err != nil || len(rows) != 1 || rows[0].Offset != 17 {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	if !strings.Contains(selectSQL, "LIMIT {limit:UInt32}") ||
+		params["param_reason"][0] != d.Reason || params["param_topic"][0] != d.Topic {
+		t.Fatalf("dead-letter filters not parameterized: sql=%s params=%v", selectSQL, params)
 	}
 }
 

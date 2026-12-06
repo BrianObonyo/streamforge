@@ -21,10 +21,11 @@ import (
 type Deps struct {
 	Consumer    streaming.Consumer
 	Sink        storage.Sink
-	Checkpoints storage.CheckpointStore // optional; when set, snapshots precede offset commits
-	DLQ         reliability.DLQ         // optional (defaults to discarding)
-	Metrics     *metrics.Registry       // optional
-	Logger      *slog.Logger            // optional
+	Checkpoints storage.CheckpointStore     // optional; when set, snapshots precede offset commits
+	DeadLetters reliability.DeadLetterStore // optional durable/auditable dead-letter reads
+	DLQ         reliability.DLQ             // optional (defaults to discarding)
+	Metrics     *metrics.Registry           // optional
+	Logger      *slog.Logger                // optional
 }
 
 // Processor is one consumer-group member. Create with New, run with Run.

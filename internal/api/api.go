@@ -26,15 +26,17 @@ import (
 
 	"github.com/BrianObonyo/streamforge/internal/events"
 	"github.com/BrianObonyo/streamforge/internal/metrics"
+	"github.com/BrianObonyo/streamforge/internal/reliability"
 	"github.com/BrianObonyo/streamforge/internal/storage"
 )
 
 // Server wires the HTTP handlers.
 type Server struct {
-	Store   storage.Store
-	Metrics *metrics.Registry
-	Log     *slog.Logger
-	Now     func() time.Time
+	Store       storage.Store
+	Metrics     *metrics.Registry
+	DeadLetters reliability.DeadLetterStore
+	Log         *slog.Logger
+	Now         func() time.Time
 }
 
 const (
@@ -56,6 +58,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/series", s.series)
 	mux.HandleFunc("/v1/throughput", s.throughput)
 	mux.HandleFunc("/v1/late", s.late)
+	mux.HandleFunc("/v1/dlq", s.dlq)
+	mux.HandleFunc("/v1/dlq/counts", s.dlqCounts)
 	return s.wrap(mux)
 }
 
@@ -103,6 +107,10 @@ func (s *Server) storeError(w http.ResponseWriter, r *http.Request, err error) {
 		s.Log.Error("store query failed", "path", r.URL.Path, "err", err)
 	}
 	// Don't leak backend error text (table names, SQL) to clients.
+	if r.Context().Err() != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"request was canceled or timed out"})
+		return
+	}
 	writeJSON(w, http.StatusBadGateway, apiError{"analytics store unavailable"})
 }
 
@@ -151,6 +159,10 @@ func (s *Server) parseQuery(r *http.Request) (storage.Query, error) {
 }
 
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"analytics store unavailable"})
+		return
+	}
 	q, err := s.parseQuery(r)
 	if err != nil {
 		badRequest(w, "%v", err)
@@ -172,6 +184,10 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"analytics store unavailable"})
+		return
+	}
 	q, err := s.parseQuery(r)
 	if err != nil {
 		badRequest(w, "%v", err)
@@ -196,6 +212,10 @@ func (s *Server) series(w http.ResponseWriter, r *http.Request) {
 // are not yet counted. For live rates scrape sf_events_processed_total and use
 // rate() in Prometheus.
 func (s *Server) throughput(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"analytics store unavailable"})
+		return
+	}
 	win := time.Minute
 	if v := r.URL.Query().Get("window"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -223,6 +243,10 @@ func (s *Server) throughput(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) late(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"analytics store unavailable"})
+		return
+	}
 	q, err := s.parseQuery(r)
 	if err != nil {
 		badRequest(w, "%v", err)
@@ -247,7 +271,70 @@ func (s *Server) late(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// dlq lists stored poison, invalid, too-late, and sink-failure records.
+func (s *Server) dlq(w http.ResponseWriter, r *http.Request) {
+	if s.DeadLetters == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
+		return
+	}
+	q, err := parseDeadLetterQuery(r)
+	if err != nil {
+		badRequest(w, "%v", err)
+		return
+	}
+	rows, err := s.DeadLetters.ListDeadLetters(r.Context(), q)
+	if err != nil {
+		s.storeError(w, r, err)
+		return
+	}
+	if rows == nil {
+		rows = []reliability.DeadLetter{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dead_letters": rows})
+}
+
+func (s *Server) dlqCounts(w http.ResponseWriter, r *http.Request) {
+	if s.DeadLetters == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
+		return
+	}
+	q, err := parseDeadLetterQuery(r)
+	if err != nil {
+		badRequest(w, "%v", err)
+		return
+	}
+	counts, err := s.DeadLetters.CountDeadLetters(r.Context(), q)
+	if err != nil {
+		s.storeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"counts": counts})
+}
+
+func parseDeadLetterQuery(r *http.Request) (reliability.DeadLetterQuery, error) {
+	v := r.URL.Query()
+	q := reliability.DeadLetterQuery{Reason: v.Get("reason"), Topic: v.Get("topic")}
+	if len(q.Topic) > 256 {
+		return q, fmt.Errorf("topic too long")
+	}
+	if len(q.Reason) > 64 {
+		return q, fmt.Errorf("reason too long")
+	}
+	if l := v.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 1000 {
+			return q, fmt.Errorf("limit: want 1..1000")
+		}
+		q.Limit = n
+	}
+	return q, nil
+}
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"analytics store unavailable"})
+		return
+	}
 	// A cheap real query proves the store is reachable, not merely configured.
 	if _, err := s.Store.LateSummary(r.Context(), storage.Query{From: s.Now().Add(-time.Minute)}); err != nil {
 		http.Error(w, "store unavailable", http.StatusServiceUnavailable)

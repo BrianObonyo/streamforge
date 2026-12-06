@@ -140,9 +140,19 @@ func TestCircuitBreakerLifecycle(t *testing.T) {
 
 func TestMemDLQ(t *testing.T) {
 	var q MemDLQ
-	_ = q.Send(context.Background(), DeadLetter{Reason: ReasonPoison})
-	_ = q.Send(context.Background(), DeadLetter{Reason: ReasonPoison})
-	_ = q.Send(context.Background(), DeadLetter{Reason: ReasonTooLate})
+	now := time.Now().UTC()
+	valid := func(reason string) DeadLetter {
+		return DeadLetter{Reason: reason, Topic: "events", Partition: 0, Offset: 1, FailedAt: now}
+	}
+	if err := q.Send(context.Background(), valid(ReasonPoison)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Send(context.Background(), valid(ReasonPoison)); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Send(context.Background(), valid(ReasonTooLate)); err != nil {
+		t.Fatal(err)
+	}
 	if c := q.CountByReason(); c[ReasonPoison] != 2 || c[ReasonTooLate] != 1 {
 		t.Fatalf("%v", c)
 	}

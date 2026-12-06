@@ -127,7 +127,10 @@ func main() {
 		die(err)
 		mc := cfg
 		mc.MemberID = id
-		p, err := processor.New(mc, processor.Deps{Consumer: c, Sink: store, DLQ: dlq, Metrics: reg, Logger: log})
+		p, err := processor.New(mc, processor.Deps{
+			Consumer: c, Sink: store, DLQ: dlq,
+			DeadLetters: dlq, Metrics: reg, Logger: log,
+		})
 		die(err)
 		m := &member{id: id, c: c, ch: make(chan error, 1)}
 		mu.Lock()

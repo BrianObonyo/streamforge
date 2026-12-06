@@ -49,6 +49,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if h.Pub == nil {
+		http.Error(w, "broker unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	now := time.Now
 	if h.Now != nil {
 		now = h.Now
@@ -86,7 +90,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Admission control BEFORE doing any work for the batch.
-	if !h.Limiter.Allow(float64(len(batch))) {
+	if h.Limiter != nil && !h.Limiter.Allow(float64(len(batch))) {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
@@ -115,7 +119,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := h.Pub.Publish(r.Context(), ev); err != nil {
-			http.Error(w, "broker unavailable: "+err.Error(), http.StatusBadGateway)
+			http.Error(w, "broker unavailable", http.StatusBadGateway)
 			return
 		}
 		resp.Accepted++

@@ -86,6 +86,8 @@ Decisions and trade-offs: [`docs/adr/`](docs/adr/).
 7. **Kafka security** — optional TLS (custom CA and mutual TLS) plus SASL PLAIN and SCRAM-SHA-256/512; PLAIN requires TLS. Configure credentials through environment variables or a secret manager. See [`docs/security.md`](docs/security.md).
 8. **Observability** — Prometheus metrics, a 10-panel Grafana dashboard, and **distributed tracing** (W3C `traceparent` in the payload → OTLP/HTTP, dependency-free).
 9. **Real-time analytics** — events/interval, avg/max, distribution by category, throughput, late-arrival stats.
+10. **Operator DLQ API** — query and count durable dead letters by reason/topic, including the original payload.
+11. **CCSDS packet support** — standards-shaped primary-header encode/decode with strict APID, sequence, length, and truncation validation.
 
 ## Quick start
 
@@ -109,6 +111,8 @@ GET /v1/summary?since=15m            events / avg / min / max per category
 GET /v1/series?kind=iot&key=sensor-001&since=5m
 GET /v1/throughput?window=60s
 GET /v1/late?since=1h                on-time / late / dropped + max lateness
+GET /v1/dlq?reason=poison_undecodable&topic=events&limit=100
+GET /v1/dlq/counts?topic=events                on-time / late / dropped + max lateness
 GET /metrics   /healthz   /readyz
 ```
 

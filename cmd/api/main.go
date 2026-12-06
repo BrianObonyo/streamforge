@@ -16,6 +16,7 @@ import (
 	"github.com/BrianObonyo/streamforge/internal/api"
 	"github.com/BrianObonyo/streamforge/internal/config"
 	"github.com/BrianObonyo/streamforge/internal/metrics"
+	"github.com/BrianObonyo/streamforge/internal/reliability"
 	"github.com/BrianObonyo/streamforge/internal/storage"
 )
 
@@ -39,7 +40,8 @@ func main() {
 		log.Error("store", "err", err)
 		os.Exit(1)
 	}
-	s := &api.Server{Store: store, Metrics: metrics.NewRegistry(), Log: log}
+	deadLetters, _ := store.(reliability.DeadLetterStore)
+	s := &api.Server{Store: store, DeadLetters: deadLetters, Metrics: metrics.NewRegistry(), Log: log}
 	srv := &http.Server{Addr: *addr, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {

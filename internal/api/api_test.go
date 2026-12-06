@@ -13,6 +13,7 @@ import (
 	"github.com/BrianObonyo/streamforge/internal/aggregation"
 	"github.com/BrianObonyo/streamforge/internal/events"
 	"github.com/BrianObonyo/streamforge/internal/metrics"
+	"github.com/BrianObonyo/streamforge/internal/reliability"
 	"github.com/BrianObonyo/streamforge/internal/storage"
 )
 
@@ -125,5 +126,48 @@ func TestStoreErrorsAreNotLeaked(t *testing.T) {
 	}
 	if get(s, "/readyz").Code != http.StatusServiceUnavailable {
 		t.Error("readyz should fail when the store is down")
+	}
+}
+
+func TestMissingStoresFailCleanly(t *testing.T) {
+	s := &Server{}
+	for _, path := range []string{"/v1/summary", "/v1/series", "/v1/throughput", "/v1/late", "/readyz"} {
+		if rr := get(s, path); rr.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s -> %d, want 503", path, rr.Code)
+		}
+	}
+	for _, path := range []string{"/v1/dlq", "/v1/dlq/counts"} {
+		if rr := get(s, path); rr.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s -> %d, want 503", path, rr.Code)
+		}
+	}
+}
+
+func TestDeadLetterAPI(t *testing.T) {
+	store := storage.NewMemStore()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	if err := store.WriteDeadLetter(ctx, reliability.DeadLetter{
+		Reason: reliability.ReasonPoison, Topic: "events", Partition: 2,
+		Offset: 17, Value: []byte("{"), FailedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Store: store, DeadLetters: store, Now: func() time.Time { return now }}
+	rr := get(s, "/v1/dlq?topic=events&limit=10")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("dlq status=%d body=%s", rr.Code, rr.Body)
+	}
+	body := decode(t, rr)
+	rows := body["dead_letters"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("dead_letters=%v", rows)
+	}
+	counts := get(s, "/v1/dlq/counts?reason=poison_undecodable")
+	if counts.Code != http.StatusOK {
+		t.Fatalf("counts status=%d", counts.Code)
+	}
+	if rr := get(s, "/v1/dlq?limit=1001"); rr.Code != http.StatusBadRequest {
+		t.Fatalf("oversized limit accepted: %d", rr.Code)
 	}
 }

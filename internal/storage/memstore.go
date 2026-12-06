@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrianObonyo/streamforge/internal/aggregation"
 	"github.com/BrianObonyo/streamforge/internal/events"
+	"github.com/BrianObonyo/streamforge/internal/reliability"
 )
 
 type rowKey struct {
@@ -23,6 +24,7 @@ type MemStore struct {
 	rows        map[rowKey]aggregation.Result
 	late        []LateStatRow
 	checkpoints map[checkpointKey]Checkpoint
+	deadLetters []reliability.DeadLetter
 
 	failNext int // test hook: fail this many upcoming WriteResults calls
 }
@@ -72,6 +74,71 @@ func (m *MemStore) WriteLateStats(_ context.Context, rows []LateStatRow) error {
 	m.late = append(m.late, rows...)
 	m.mu.Unlock()
 	return nil
+}
+
+// WriteDeadLetter stores an auditable copy for API and operator reads.
+func (m *MemStore) WriteDeadLetter(ctx context.Context, d reliability.DeadLetter) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := reliability.ValidateDeadLetter(d); err != nil {
+		return err
+	}
+	d.Key = append([]byte(nil), d.Key...)
+	d.Value = append([]byte(nil), d.Value...)
+	m.mu.Lock()
+	m.deadLetters = append(m.deadLetters, d)
+	m.mu.Unlock()
+	return nil
+}
+
+// ListDeadLetters returns the newest matching records, bounded for safe API use.
+func (m *MemStore) ListDeadLetters(ctx context.Context, q reliability.DeadLetterQuery) ([]reliability.DeadLetter, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if q.Limit <= 0 {
+		q.Limit = 100
+	}
+	if q.Limit > 1000 {
+		q.Limit = 1000
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]reliability.DeadLetter, 0, min(q.Limit, len(m.deadLetters)))
+	for i := len(m.deadLetters) - 1; i >= 0 && len(out) < q.Limit; i-- {
+		d := m.deadLetters[i]
+		if q.Reason != "" && d.Reason != q.Reason {
+			continue
+		}
+		if q.Topic != "" && d.Topic != q.Topic {
+			continue
+		}
+		d.Key = append([]byte(nil), d.Key...)
+		d.Value = append([]byte(nil), d.Value...)
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// CountDeadLetters tallies matching records by reason.
+func (m *MemStore) CountDeadLetters(ctx context.Context, q reliability.DeadLetterQuery) (map[string]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := map[string]int{}
+	for _, d := range m.deadLetters {
+		if q.Reason != "" && d.Reason != q.Reason {
+			continue
+		}
+		if q.Topic != "" && d.Topic != q.Topic {
+			continue
+		}
+		out[d.Reason]++
+	}
+	return out, nil
 }
 
 // LoadCheckpoint returns a copy of the latest checkpoint for a partition.

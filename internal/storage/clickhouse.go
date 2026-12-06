@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ type CHConfig struct {
 	Table         string // results table, default "window_results"
 	LateTbl       string // late-stats table, default "late_stats"
 	CheckpointTbl string // processor checkpoints table, default "processor_checkpoints"
+	DLQTbl        string // dead-letter table, default "dead_letters"
 	User          string
 	Password      string
 	Timeout       time.Duration
@@ -58,13 +60,16 @@ func NewClickHouse(cfg CHConfig) (*ClickHouse, error) {
 	if cfg.CheckpointTbl == "" {
 		cfg.CheckpointTbl = "processor_checkpoints"
 	}
+	if cfg.DLQTbl == "" {
+		cfg.DLQTbl = "dead_letters"
+	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 10 * time.Second
 	}
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("clickhouse: URL is required")
 	}
-	for _, id := range []string{cfg.Database, cfg.Table, cfg.LateTbl, cfg.CheckpointTbl} {
+	for _, id := range []string{cfg.Database, cfg.Table, cfg.LateTbl, cfg.CheckpointTbl, cfg.DLQTbl} {
 		if !identRe.MatchString(id) {
 			return nil, fmt.Errorf("clickhouse: %q is not a safe identifier", id)
 		}
@@ -124,7 +129,7 @@ func (c *ClickHouse) do(ctx context.Context, query string, params map[string]str
 // NOTE: merges are ASYNCHRONOUS. Until one runs, duplicates coexist on disk, so
 // every read below uses FINAL to collapse them at query time.
 func (c *ClickHouse) EnsureSchema(ctx context.Context) error {
-	db, tbl, late, checkpoints := c.cfg.Database, c.cfg.Table, c.cfg.LateTbl, c.cfg.CheckpointTbl
+	db, tbl, late, checkpoints, dlq := c.cfg.Database, c.cfg.Table, c.cfg.LateTbl, c.cfg.CheckpointTbl, c.cfg.DLQTbl
 	stmts := []string{
 		fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", db),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
@@ -162,6 +167,18 @@ func (c *ClickHouse) EnsureSchema(ctx context.Context) error {
 			state            String
 		) ENGINE = ReplacingMergeTree(revision)
 		ORDER BY (consumer_group, topic, partition)`, db, checkpoints),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.%s (
+			failed_at DateTime64(3, 'UTC'),
+			reason    LowCardinality(String),
+			error     String,
+			topic     String,
+			partition UInt32,
+			offset    Int64,
+			key       String,
+			value     String
+		) ENGINE = MergeTree
+		PARTITION BY toYYYYMMDD(failed_at)
+		ORDER BY (failed_at, topic, partition, offset)`, db, dlq),
 	}
 	for _, s := range stmts {
 		if _, err := c.do(ctx, "", nil, strings.NewReader(s)); err != nil {
@@ -226,6 +243,124 @@ func (c *ClickHouse) SaveCheckpoint(ctx context.Context, cp Checkpoint) error {
 	}
 	query := fmt.Sprintf("INSERT INTO %s.%s FORMAT JSONEachRow", c.cfg.Database, c.cfg.CheckpointTbl)
 	return c.insert(ctx, query, buf.Bytes())
+}
+
+// WriteDeadLetter persists an auditable copy of a dead-letter record.
+func (c *ClickHouse) WriteDeadLetter(ctx context.Context, d reliability.DeadLetter) error {
+	if err := reliability.ValidateDeadLetter(d); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(map[string]any{
+		"failed_at": fmtCH(d.FailedAt),
+		"reason":    d.Reason, "error": d.Error, "topic": d.Topic,
+		"partition": d.Partition, "offset": d.Offset,
+		"key":   base64.StdEncoding.EncodeToString(d.Key),
+		"value": base64.StdEncoding.EncodeToString(d.Value),
+	}); err != nil {
+		return err
+	}
+	query := fmt.Sprintf("INSERT INTO %s.%s FORMAT JSONEachRow", c.cfg.Database, c.cfg.DLQTbl)
+	return c.insert(ctx, query, buf.Bytes())
+}
+
+// ListDeadLetters retrieves bounded, newest-first records. All client filters
+// use ClickHouse server parameters rather than SQL interpolation.
+func (c *ClickHouse) ListDeadLetters(ctx context.Context, q reliability.DeadLetterQuery) ([]reliability.DeadLetter, error) {
+	if q.Limit <= 0 {
+		q.Limit = 100
+	}
+	if q.Limit > 1000 {
+		return nil, fmt.Errorf("dead-letter limit must be 1..1000")
+	}
+	where, params := []string{}, map[string]string{}
+	if q.Reason != "" {
+		where = append(where, "reason = {reason:String}")
+		params["reason"] = q.Reason
+	}
+	if q.Topic != "" {
+		where = append(where, "topic = {topic:String}")
+		params["topic"] = q.Topic
+	}
+	sql := fmt.Sprintf("SELECT failed_at, reason, error, topic, partition, offset, key, value FROM %s.%s", c.cfg.Database, c.cfg.DLQTbl)
+	if len(where) > 0 {
+		sql += " WHERE " + strings.Join(where, " AND ")
+	}
+	sql += " ORDER BY failed_at DESC LIMIT {limit:UInt32} FORMAT JSONEachRow"
+	params["limit"] = fmt.Sprint(q.Limit)
+	b, err := c.do(ctx, "", params, strings.NewReader(sql))
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		FailedAt  string `json:"failed_at"`
+		Reason    string `json:"reason"`
+		Error     string `json:"error"`
+		Topic     string `json:"topic"`
+		Partition int    `json:"partition"`
+		Offset    int64  `json:"offset"`
+		Key       string `json:"key"`
+		Value     string `json:"value"`
+	}
+	rows, err := rowsOf[row](b)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reliability.DeadLetter, 0, len(rows))
+	for _, r := range rows {
+		key, err := base64.StdEncoding.DecodeString(r.Key)
+		if err != nil {
+			return nil, fmt.Errorf("decode dead-letter key: %w", err)
+		}
+		value, err := base64.StdEncoding.DecodeString(r.Value)
+		if err != nil {
+			return nil, fmt.Errorf("decode dead-letter value: %w", err)
+		}
+		failedAt, err := time.Parse(chTime, r.FailedAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode dead-letter timestamp: %w", err)
+		}
+		out = append(out, reliability.DeadLetter{
+			Reason: r.Reason, Error: r.Error, Topic: r.Topic, Partition: r.Partition,
+			Offset: r.Offset, Key: key, Value: value, FailedAt: failedAt,
+		})
+	}
+	return out, nil
+}
+
+// CountDeadLetters returns counts by reason for matching records.
+func (c *ClickHouse) CountDeadLetters(ctx context.Context, q reliability.DeadLetterQuery) (map[string]int, error) {
+	where, params := []string{}, map[string]string{}
+	if q.Reason != "" {
+		where = append(where, "reason = {reason:String}")
+		params["reason"] = q.Reason
+	}
+	if q.Topic != "" {
+		where = append(where, "topic = {topic:String}")
+		params["topic"] = q.Topic
+	}
+	sql := fmt.Sprintf("SELECT reason, count() AS count FROM %s.%s", c.cfg.Database, c.cfg.DLQTbl)
+	if len(where) > 0 {
+		sql += " WHERE " + strings.Join(where, " AND ")
+	}
+	sql += " GROUP BY reason FORMAT JSONEachRow"
+	b, err := c.do(ctx, "", params, strings.NewReader(sql))
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		Reason string `json:"reason"`
+		Count  int    `json:"count"`
+	}
+	rows, err := rowsOf[row](b)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, r := range rows {
+		out[r.Reason] = r.Count
+	}
+	return out, nil
 }
 
 const chTime = "2006-01-02 15:04:05.000"

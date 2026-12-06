@@ -85,6 +85,12 @@ func main() {
 	cfg.Tracer.RegisterMetrics(reg)
 	p, err := processor.New(cfg, processor.Deps{
 		Consumer: consumer, Sink: store, Checkpoints: checkpoints, Metrics: reg, Logger: log,
+		DeadLetters: func() reliability.DeadLetterStore {
+			if dlqStore, ok := store.(reliability.DeadLetterStore); ok {
+				return dlqStore
+			}
+			return nil
+		}(),
 		DLQ: &reliability.BrokerDLQ{P: dlqProd, Topic: cfg.Topic + ".dlq"},
 	})
 	die(err)

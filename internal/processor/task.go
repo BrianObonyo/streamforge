@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -252,7 +253,7 @@ func (t *partitionTask) handleSinkFailure(ctx context.Context, batch aggregation
 		payload, _ := json.Marshal(r)
 		d := reliability.DeadLetter{Reason: reliability.ReasonSinkFail, Error: err.Error(), Topic: t.tp.Topic,
 			Partition: t.tp.Partition, Offset: -1, Value: payload, FailedAt: p.cfg.Now().UTC()}
-		if derr := p.d.DLQ.Send(ctx, d); derr != nil {
+		if derr := t.sendDeadLetter(ctx, d); derr != nil {
 			p.m.dlqErrors.Inc()
 			// Cannot preserve the rows: keep the batch pending rather than lose them.
 			p.log.Error("cannot dead-letter sink batch; keeping it pending", "err", derr)
@@ -298,10 +299,32 @@ func (t *partitionTask) deadLetter(ctx context.Context, rec streaming.Record, re
 		Reason: reason, Error: cause.Error(), Topic: rec.Topic, Partition: rec.Partition,
 		Offset: rec.Offset, Key: rec.Key, Value: rec.Value, FailedAt: p.cfg.Now().UTC(),
 	}
-	if err := p.d.DLQ.Send(ctx, d); err != nil {
+	if err := t.sendDeadLetter(ctx, d); err != nil {
 		p.m.dlqErrors.Inc()
 		p.log.Warn("dead-letter send failed", "reason", reason, "err", err)
 		return
 	}
 	p.m.dlqSent.Inc()
+}
+
+// sendDeadLetter persists when configured, then publishes to the broker DLQ.
+// Persistence failure is returned; broker publish failure is also returned.
+// Callers decide whether the batch is safe to acknowledge.
+func (t *partitionTask) sendDeadLetter(ctx context.Context, d reliability.DeadLetter) error {
+	p := t.p
+	if err := reliability.ValidateDeadLetter(d); err != nil {
+		return err
+	}
+	if p.d.DeadLetters != nil {
+		if err := p.d.DeadLetters.WriteDeadLetter(ctx, d); err != nil {
+			return fmt.Errorf("persist dead letter: %w", err)
+		}
+	}
+	if p.d.DLQ == nil {
+		return fmt.Errorf("dead-letter destination is not configured")
+	}
+	if err := p.d.DLQ.Send(ctx, d); err != nil {
+		return fmt.Errorf("publish dead letter: %w", err)
+	}
+	return nil
 }

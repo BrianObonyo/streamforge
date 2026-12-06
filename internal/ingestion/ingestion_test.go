@@ -189,6 +189,13 @@ func TestHTTPMethodAndSizeLimits(t *testing.T) {
 	}
 }
 
+func TestHTTPRejectsMissingPublisher(t *testing.T) {
+	h := &Handler{}
+	if rr := post(h, `{"kind":"iot","key":"s","value":1,"event_time":"2026-12-06T18:00:00Z"}`); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing publisher: %d %s", rr.Code, rr.Body)
+	}
+}
+
 func TestHTTPRateLimit429(t *testing.T) {
 	pub, _, _ := newPub(t)
 	h := &Handler{Pub: pub, Limiter: backpressure.NewTokenBucket(1, 1), Now: func() time.Time { return fixedNow }}
