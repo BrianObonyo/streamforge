@@ -110,3 +110,41 @@ func TestRunRejectsUnrecoverableSinkFailure(t *testing.T) {
 		t.Fatalf("unexpected failure report: %+v", report)
 	}
 }
+
+func TestRunSimulatesCheckpointedProcessorRestart(t *testing.T) {
+	base := time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)
+	input := bytes.NewBuffer(nil)
+	for _, ev := range []events.Event{
+		{ID: "one", Kind: events.KindIoT, Key: "sensor-a", Value: 12, EventTime: base},
+		{ID: "two", Kind: events.KindIoT, Key: "sensor-a", Value: 18, EventTime: base.Add(500 * time.Millisecond)},
+		{ID: "one", Kind: events.KindIoT, Key: "sensor-a", Value: 12, EventTime: base},
+		{ID: "three", Kind: events.KindIoT, Key: "sensor-a", Value: 15, EventTime: base.Add(time.Second)},
+	} {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.Write(b)
+		input.WriteByte('\n')
+	}
+
+	cfg := Config{
+		Partitions: 3, WindowSize: time.Second, MaxOutOfOrder: 0,
+		AllowedLateness: 0, DedupMax: 100, ClockStart: base,
+		ArrivalStep: time.Millisecond, CrashAfter: 2,
+	}
+	report, err := Run(context.Background(), bytes.NewReader(input.Bytes()), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ProcessorCrashes != 1 || report.RecoveryRecord != 2 {
+		t.Fatalf("processor crash/restart was not recorded: %+v", report)
+	}
+	var total int64
+	for _, summary := range report.Summaries {
+		total += summary.Events
+	}
+	if total != 3 {
+		t.Fatalf("stored event total after restart = %d, want 3", total)
+	}
+}

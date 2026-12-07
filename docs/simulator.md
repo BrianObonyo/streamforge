@@ -26,6 +26,12 @@ The `-sink-failures` and `-sink-retries` options inject a deterministic number o
 initial in-memory sink failures. Retries do not sleep, so the same input and
 options produce the same sorted JSON report.
 
+Use `-crash-after N` to simulate a processor crash and durable-state restart after
+the Nth input record. The replay snapshots and restores each partition's window
+and duplicate-detection state, records the restart in `processor_crashes`, and
+reports the record number in `recovery_record`. A report with no configured crash
+has zero in both restart fields.
+
 This tool exercises StreamForge's deterministic processing primitives in process;
 it does not emulate broker networking, consumer-group coordination, processor
 scheduling, or TLS/SASL. Those remain separate verification targets.

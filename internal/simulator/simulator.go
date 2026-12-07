@@ -30,22 +30,25 @@ type Config struct {
 	ArrivalStep     time.Duration
 	SinkFailures    int
 	SinkRetries     int
+	CrashAfter      int64
 }
 
 // Report contains stable counters and sorted aggregates from one replay.
 type Report struct {
-	Records      int64                `json:"records"`
-	Valid        int64                `json:"valid"`
-	Duplicates   int64                `json:"duplicates"`
-	Invalid      int64                `json:"invalid"`
-	Poison       int64                `json:"poison"`
-	OnTime       int64                `json:"on_time"`
-	Late         int64                `json:"late"`
-	TooLate      int64                `json:"too_late"`
-	SinkAttempts int64                `json:"sink_attempts"`
-	SinkFailures int64                `json:"sink_failures"`
-	Summaries    []storage.SummaryRow `json:"summaries"`
-	Rows         []aggregation.Result `json:"rows"`
+	Records          int64                `json:"records"`
+	Valid            int64                `json:"valid"`
+	Duplicates       int64                `json:"duplicates"`
+	Invalid          int64                `json:"invalid"`
+	Poison           int64                `json:"poison"`
+	OnTime           int64                `json:"on_time"`
+	Late             int64                `json:"late"`
+	TooLate          int64                `json:"too_late"`
+	SinkAttempts     int64                `json:"sink_attempts"`
+	SinkFailures     int64                `json:"sink_failures"`
+	ProcessorCrashes int64                `json:"processor_crashes"`
+	RecoveryRecord   int64                `json:"recovery_record"`
+	Summaries        []storage.SummaryRow `json:"summaries"`
+	Rows             []aggregation.Result `json:"rows"`
 }
 
 type partitionState struct {
@@ -83,8 +86,26 @@ func Run(ctx context.Context, input io.Reader, cfg Config) (Report, error) {
 			deduper: reliability.NewDeduper(cfg.DedupTTL, cfg.DedupMax),
 		}
 	}
-
 	var report Report
+	crashProcessor := func() error {
+		if cfg.CrashAfter <= 0 || report.Records != cfg.CrashAfter ||
+			report.ProcessorCrashes != 0 {
+			return nil
+		}
+		for i := range partitions {
+			aggregatorSnapshot := partitions[i].aggregator.Snapshot()
+			deduperSnapshot := partitions[i].deduper.Snapshot()
+			if err := partitions[i].aggregator.Restore(aggregatorSnapshot); err != nil {
+				return fmt.Errorf("simulator: restart restore aggregator: %w", err)
+			}
+			if err := partitions[i].deduper.Restore(deduperSnapshot); err != nil {
+				return fmt.Errorf("simulator: restart restore deduper: %w", err)
+			}
+		}
+		report.ProcessorCrashes++
+		report.RecoveryRecord = report.Records
+		return nil
+	}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	lastNow := time.Time{}
@@ -105,6 +126,9 @@ func Run(ctx context.Context, input io.Reader, cfg Config) (Report, error) {
 		if decodeErr != nil {
 			report.Poison++
 			partitions[0].offset++
+			if err := crashProcessor(); err != nil {
+				return report, err
+			}
 			continue
 		}
 
@@ -115,11 +139,17 @@ func Run(ctx context.Context, input io.Reader, cfg Config) (Report, error) {
 
 		if err := ev.Validate(now); err != nil {
 			report.Invalid++
+			if err := crashProcessor(); err != nil {
+				return report, err
+			}
 			continue
 		}
 		report.Valid++
 		if state.deduper.Seen(ev.ID, now) {
 			report.Duplicates++
+			if err := crashProcessor(); err != nil {
+				return report, err
+			}
 			continue
 		}
 
@@ -133,6 +163,9 @@ func Run(ctx context.Context, input io.Reader, cfg Config) (Report, error) {
 			report.Late++
 		case aggregation.TooLate:
 			report.TooLate++
+		}
+		if err := crashProcessor(); err != nil {
+			return report, err
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -217,6 +250,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("simulator: arrival step must be > 0")
 	case c.SinkFailures < 0 || c.SinkRetries < 0:
 		return fmt.Errorf("simulator: sink failures and retries must be >= 0")
+	case c.CrashAfter < 0:
+		return fmt.Errorf("simulator: crash-after record must be >= 0")
 	}
 	return nil
 }

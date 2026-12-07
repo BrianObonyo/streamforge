@@ -27,6 +27,7 @@ func main() {
 		arrivalStep     = flag.Duration("arrival-step", time.Millisecond, "virtual clock step for records without increasing input timestamps")
 		sinkFailures    = flag.Int("sink-failures", 0, "number of initial in-memory sink writes to fail")
 		sinkRetries     = flag.Int("sink-retries", 3, "retry attempts after an injected sink failure")
+		crashAfter      = flag.Int64("crash-after", 0, "simulate a processor checkpoint/restart after this many input records (0 = disabled)")
 	)
 	flag.Parse()
 	if *input == "" {
@@ -52,6 +53,7 @@ func main() {
 		DedupTTL: *dedupTTL, DedupMax: *dedupMax,
 		ClockStart: start, ArrivalStep: *arrivalStep,
 		SinkFailures: *sinkFailures, SinkRetries: *sinkRetries,
+		CrashAfter: *crashAfter,
 	})
 	if err != nil {
 		fatal(err.Error())

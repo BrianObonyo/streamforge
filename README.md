@@ -162,7 +162,7 @@ docs/           architecture.md  VERIFICATION.md  e2e-run.log  adr/ (7 decisions
 - [x] Integration and failure-recovery tests (incl. real-process crash test)
 - [x] Verified against a real ClickHouse and a real Kafka-protocol cluster
 - [x] Binary wire format (7.6× faster decode)
-- [ ] Extend the deterministic replay simulator with broker/process failure scenarios
+- [x] Extend the deterministic replay simulator with sink outage and processor crash/recovery scenarios
 - [ ] Pass the live Redpanda + ClickHouse checkpoint recovery and SCRAM CI job; verify TLS against a real Redpanda listener
 - [ ] Execute the Docker Compose stack once; load the dashboard into Grafana
 - [ ] Multi-core and real-cluster throughput benchmarks
