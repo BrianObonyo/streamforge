@@ -40,7 +40,7 @@
 | `api` | analytics HTTP API, health, `/metrics` |
 | `metrics` | dependency-free Prometheus registry |
 
-## 3. The five problems this design is organised around
+## 3. The five problems this design is organised around:
 
 ### 3.1 Out-of-order data → event time + watermarks
 Windows are defined on `event_time`. A per-partition **watermark**
