@@ -13,7 +13,7 @@ cleanup() {
     "${COMPOSE[@]}" logs --tail=120 grafana >&2 2>&1 || true
   fi
   if [[ "${KEEP_STACK:-0}" != "1" ]]; then
-    "${COMPOSE[@]}" down --remove-orphans >/dev/null 2>&1 || true
+    "${COMPOSE[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
   exit "$status"
 }
@@ -62,4 +62,10 @@ if [[ "$dashboard" != *'"uid":"streamforge"'* && "$dashboard" != *'"uid": "strea
   exit 1
 fi
 
-echo "PASS Grafana: StreamForge dashboard loaded"
+datasource="$(curl --fail --silent --show-error http://localhost:3000/api/datasources/uid/prom)"
+if [[ "$datasource" != *'"uid":"prom"'* && "$datasource" != *'"uid": "prom"'* ]]; then
+  echo "FAIL Grafana datasource: uid prom was not loaded" >&2
+  exit 1
+fi
+
+echo "PASS Grafana: Prometheus datasource and StreamForge dashboard loaded"
