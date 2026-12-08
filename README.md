@@ -102,6 +102,7 @@ make redpanda-build  # same, with the Redpanda/Kafka adapter
 make e2e             # real processes vs real ClickHouse/Prometheus/k6/OTel (needs those binaries)
 make verify-live     # live-service tests (set SF_TEST_CLICKHOUSE_URL / SF_TEST_BROKERS)
 make up              # full stack via Docker Compose (NEVER RUN — see status table)
+make verify-compose  # start and verify the full Compose stack and Grafana dashboard
 ```
 
 Analytics API (running in the demo on :8080, or `cmd/api`):

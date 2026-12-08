@@ -108,6 +108,13 @@ jobs:
         with: { go-version: "1.22" }
       - run: make redpanda-build && pip install pyyaml && python3 scripts/check-compose.py ./bin
 
+  compose-live:            # build and exercise the complete local stack, including Grafana provisioning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Docker Compose stack
+        run: bash scripts/verify-compose.sh
+
   staticcheck:
     runs-on: ubuntu-latest
     steps:

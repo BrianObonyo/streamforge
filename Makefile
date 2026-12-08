@@ -1,4 +1,4 @@
-.PHONY: all build test race integration bench demo simulator lint up down logs redpanda-build redpanda-test e2e verify-live fuzz check-compose
+.PHONY: all build test race integration bench demo simulator lint up down logs redpanda-build redpanda-test e2e verify-live verify-compose fuzz check-compose
 
 GO ?= go
 
@@ -42,6 +42,9 @@ e2e: redpanda-build  ## full multi-process verification (needs clickhouse, k6, p
 
 check-compose: redpanda-build  ## static compose checks (no Docker needed)
 	python3 scripts/check-compose.py ./bin
+
+verify-compose:          ## start the full stack and verify readiness plus Grafana dashboard loading
+	bash scripts/verify-compose.sh
 
 fuzz:                ## 30 s of fuzzing per target
 	$(GO) test -run xxx -fuzz FuzzDecodeBinary -fuzztime 30s ./internal/events/

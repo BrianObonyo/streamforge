@@ -10,10 +10,11 @@ This does NOT run Docker. It checks the things that can be checked without it:
   3. Every SF_* / OTEL_* variable the compose file sets is actually read somewhere in
      the Go source (catches renamed or misspelled env vars that would silently do nothing).
   4. Prometheus scrape targets name services and ports that exist in the compose file.
+  5. Grafana provisioning references an existing dashboard and a declared datasource.
 
 Usage:  scripts/check-compose.py [BIN_DIR]     (BIN_DIR defaults to ./bin; COMPOSE=path overrides the file)
 """
-import os, re, subprocess, sys, pathlib, yaml
+import json, os, re, subprocess, sys, pathlib, yaml
 
 root = pathlib.Path(__file__).resolve().parent.parent
 bindir = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else root / "bin")
@@ -83,6 +84,31 @@ for sc in prom["scrape_configs"]:
         for t in st["targets"]:
             host, port = t.split(":")
             (ok if host in services and ports.get(host) == port else bad)(f"{sc['job_name']}: {t} matches a service+port")
+
+print("5. grafana dashboard and datasource provisioning")
+grafana_root = root / "deployments/grafana"
+datasource_files = list((grafana_root / "provisioning/datasources").glob("*.yml"))
+dashboard_files = list((grafana_root / "dashboards").glob("*.json"))
+datasource_uids = set()
+for path in datasource_files:
+    provision = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    datasource_uids |= {str(ds.get("uid")) for ds in provision.get("datasources", []) if ds.get("uid")}
+
+for path in dashboard_files:
+    try:
+        dashboard = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        bad(f"{path.name}: invalid dashboard JSON: {exc}")
+        continue
+    uid = dashboard.get("uid")
+    (ok if uid else bad)(f"{path.name}: dashboard uid is set")
+    panel_datasources = []
+    for panel in dashboard.get("panels", []):
+        target = panel.get("datasource")
+        if isinstance(target, dict):
+            panel_datasources.append(target.get("uid"))
+    missing = sorted({uid for uid in panel_datasources if uid and uid not in datasource_uids})
+    (ok if not missing else bad)(f"{path.name}: referenced datasource UIDs exist: {missing or 'none missing'}")
 
 print("\nRESULT:", "ALL STATIC CHECKS PASSED" if not fails else f"{fails} CHECK(S) FAILED")
 sys.exit(1 if fails else 0)

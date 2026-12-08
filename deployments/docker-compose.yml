@@ -112,6 +112,11 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["3000:3000"]
     depends_on: [prometheus]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q 'database.*ok'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
 volumes:
   chdata:
