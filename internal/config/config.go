@@ -55,6 +55,9 @@ func List(key string, def []string) []string {
 			out = append(out, p)
 		}
 	}
+	if len(out) == 0 {
+		return def
+	}
 	return out
 }
 
