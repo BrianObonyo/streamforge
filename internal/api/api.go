@@ -273,13 +273,13 @@ func (s *Server) late(w http.ResponseWriter, r *http.Request) {
 
 // dlq lists stored poison, invalid, too-late, and sink-failure records.
 func (s *Server) dlq(w http.ResponseWriter, r *http.Request) {
-	if s.DeadLetters == nil {
-		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
-		return
-	}
 	q, err := parseDeadLetterQuery(r)
 	if err != nil {
 		badRequest(w, "%v", err)
+		return
+	}
+	if s.DeadLetters == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
 		return
 	}
 	rows, err := s.DeadLetters.ListDeadLetters(r.Context(), q)
@@ -294,13 +294,13 @@ func (s *Server) dlq(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dlqCounts(w http.ResponseWriter, r *http.Request) {
-	if s.DeadLetters == nil {
-		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
-		return
-	}
 	q, err := parseDeadLetterQuery(r)
 	if err != nil {
 		badRequest(w, "%v", err)
+		return
+	}
+	if s.DeadLetters == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{"dead-letter store unavailable"})
 		return
 	}
 	counts, err := s.DeadLetters.CountDeadLetters(r.Context(), q)
@@ -319,6 +319,12 @@ func parseDeadLetterQuery(r *http.Request) (reliability.DeadLetterQuery, error) 
 	}
 	if len(q.Reason) > 64 {
 		return q, fmt.Errorf("reason too long")
+	}
+	if q.Reason != "" && q.Reason != reliability.ReasonPoison &&
+		q.Reason != reliability.ReasonInvalid &&
+		q.Reason != reliability.ReasonTooLate &&
+		q.Reason != reliability.ReasonSinkFail {
+		return q, fmt.Errorf("unknown reason %q (want poison_undecodable|invalid_event|too_late|sink_failure)", q.Reason)
 	}
 	if l := v.Get("limit"); l != "" {
 		n, err := strconv.Atoi(l)

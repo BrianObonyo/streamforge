@@ -87,6 +87,7 @@ func TestValidationRejectsBadInput(t *testing.T) {
 		"/v1/summary?from=yesterday", "/v1/series?limit=0", "/v1/series?limit=999999",
 		"/v1/summary?from=2026-11-14T10:00:00Z&to=2026-11-14T09:00:00Z", "/v1/throughput?window=1ms",
 		"/v1/summary?key=" + strings.Repeat("a", 300),
+		"/v1/dlq?reason=unknown", "/v1/dlq/counts?reason=unknown",
 	} {
 		if rr := get(s, p); rr.Code != http.StatusBadRequest {
 			t.Errorf("%s -> %d, want 400", p, rr.Code)
