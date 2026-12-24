@@ -6,7 +6,6 @@ because several components of this project talk to external systems that are eas
 mock incorrectly.
 
 Environment: Linux x86-64, **1 vCPU**, 4 GB RAM, Go 1.22.2, **no Docker**.
-Full log of the final end-to-end run: [`e2e-run.log`](e2e-run.log).
 Reproduce it with `scripts/e2e-local.sh` (see "How to reproduce").
 
 ## Summary
@@ -111,7 +110,7 @@ current local environment.
 `scripts/e2e-local.sh` starts, as separate OS processes: ClickHouse 26.8 (authenticated,
 least-privilege user), a Kafka-protocol broker (`tests/tools/kafkasim`), the OTel
 Collector, Prometheus, **two `processor`s**, the `api`, and the `producer`. Final run
-(all checks passed — see `e2e-run.log`):
+(all checks passed):
 
 **Phase A — crash recovery.** A deterministic 30,000-message stream (seed 99; ground
 truth from `tests/tools/genstats`: **29,231 unique**, 612 duplicates, 157 garbage) with

@@ -37,8 +37,9 @@ does not ship or embed a sample dataset.
 
 ## Status — what is built, and exactly how it was verified
 
-Full evidence, versions and reproduction steps: [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
-(final end-to-end log: [`docs/e2e-run.log`](docs/e2e-run.log)).
+Full evidence, versions and reproduction steps: [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+The end-to-end script generates its logs under the configured working directory;
+it does not store a maintained run log in the repository.
 
 | Area | State | Verified against |
 |---|---|---|
@@ -105,6 +106,22 @@ make up              # full stack via Docker Compose (NEVER RUN — see status t
 make verify-compose  # start and verify the full Compose stack and Grafana dashboard
 ```
 
+## Documentation
+
+| Guide | Covers |
+|---|---|
+| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | all environment variables and command-line flags |
+| [`docs/API.md`](docs/API.md) | ingestion, analytics, health, metrics, and error contracts |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Compose deployment, scaling, recovery, backup, and troubleshooting |
+| [`docs/architecture.md`](docs/architecture.md) | system design, concurrency, guarantees, and failure handling |
+| [`docs/checkpoints.md`](docs/checkpoints.md) | durable processor state and offset recovery |
+| [`docs/dlq.md`](docs/dlq.md) | dead-letter storage and operator API |
+| [`docs/security.md`](docs/security.md) | Kafka TLS/SASL and secret handling |
+| [`docs/simulator.md`](docs/simulator.md) | deterministic replay and fault simulation |
+| [`docs/ccsds.md`](docs/ccsds.md) | CCSDS primary-header support |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | verified behavior, known limits, and reproduction |
+| [`docs/adr/`](docs/adr/) | architectural decisions and trade-offs |
+
 Analytics API (running in the demo on :8080, or `cmd/api`):
 
 ```
@@ -142,7 +159,7 @@ tests/          integration/ (chaos)  load/ (k6)  tools/ (kafkasim, genstats)
 scripts/        e2e-local.sh  check-compose.py  send-sample.sh
 benchmarks/     Go benchmarks + recorded results
 deployments/    docker-compose, Prometheus, Grafana
-docs/           architecture.md  VERIFICATION.md  e2e-run.log  adr/ (7 decisions)
+docs/           configuration · API · operations · architecture · verification · adr/
 ```
 
 ## Roadmap
