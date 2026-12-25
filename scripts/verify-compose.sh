@@ -7,10 +7,10 @@ COMPOSE=(docker compose -f "$ROOT/deployments/docker-compose.yml")
 cleanup() {
   status=$?
   if [[ $status -ne 0 ]]; then
-    echo "--- docker compose ps (failure) ---" >&2
-    "${COMPOSE[@]}" ps >&2 || true
-    echo "--- grafana logs (failure) ---" >&2
-    "${COMPOSE[@]}" logs --tail=120 grafana >&2 2>&1 || true
+    echo "--- docker compose ps --all (failure) ---" >&2
+    "${COMPOSE[@]}" ps --all >&2 || true
+    echo "--- Redpanda logs (failure) ---" >&2
+    "${COMPOSE[@]}" logs --tail=120 redpanda >&2 2>&1 || true
   fi
   if [[ "${KEEP_STACK:-0}" != "1" ]]; then
     "${COMPOSE[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -32,8 +32,8 @@ wait_http() {
     sleep 2
   done
   echo "FAIL $name: $url did not become ready" >&2
-  echo "--- docker compose ps ---" >&2
-  "${COMPOSE[@]}" ps >&2 || true
+  echo "--- docker compose ps --all ---" >&2
+  "${COMPOSE[@]}" ps --all >&2 || true
   if [[ -n "$service" ]]; then
     echo "--- $service logs ---" >&2
     "${COMPOSE[@]}" logs --tail=80 "$service" >&2 2>&1 || true
